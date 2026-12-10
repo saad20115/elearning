@@ -29,6 +29,8 @@ class Profile {
     required this.allowedFrom,
     required this.allowedTo,
     required this.topics,
+    this.games = const [],
+    this.reminders,
   });
 
   factory Profile.fromJson(Map<String, dynamic> j) => Profile(
@@ -42,6 +44,8 @@ class Profile {
         allowedFrom: _int(j['allowedFrom']),
         allowedTo: _int(j['allowedTo']),
         topics: _strs(j['topics']),
+        games: _strs(j['games']),
+        reminders: j['reminders'] is Map<String, dynamic> ? ReminderSettings.fromJson(j['reminders'] as Map<String, dynamic>) : null,
       );
 
   final int id;
@@ -55,7 +59,92 @@ class Profile {
   final int allowedTo;
   final List<String> topics;
 
+  /// Kid games the parent allows (see [KidGame]).
+  final List<String> games;
+
+  /// Null = the server's defaults.
+  final ReminderSettings? reminders;
+
   bool get isKid => track == Track.kid;
+}
+
+/// The four kid games of the plan; each is a turn inside the conversation.
+enum KidGame {
+  choosePicture('choose_picture', 'اسمع واختر'),
+  repeatAfterMe('repeat_after_me', 'ردّد مثلي'),
+  sayPicture('say_picture', 'قل ما ترى'),
+  talkFriend('talk_friend', 'تكلّم مع صديقك');
+
+  const KidGame(this.key, this.labelAr);
+  final String key;
+  final String labelAr;
+}
+
+enum ReminderKind {
+  daily('daily', 'تذكير التدريب اليومي'),
+  streak('streak', 'حماية السلسلة (10:30 مساءً)'),
+  comeback('comeback', 'العودة بعد انقطاع يومين'),
+  weekly('weekly', 'التقرير الأسبوعي (الجمعة صباحًا)');
+
+  const ReminderKind(this.key, this.labelAr);
+  final String key;
+  final String labelAr;
+}
+
+class ReminderSettings {
+  const ReminderSettings({
+    this.enabled = const {'daily', 'streak', 'comeback', 'weekly'},
+    this.dailyAt = '21:00',
+    this.days = const {0, 1, 2, 3, 4, 5, 6},
+    this.quietFrom = 23,
+    this.quietTo = 7,
+    this.lang = 'ar',
+  });
+
+  factory ReminderSettings.fromJson(Map<String, dynamic> j) => ReminderSettings(
+        enabled: _strs(j['enabled']).toSet(),
+        dailyAt: _str(j['dailyAt']).isEmpty ? '21:00' : _str(j['dailyAt']),
+        days: (j['days'] as List? ?? const []).whereType<num>().map((d) => d.toInt()).toSet(),
+        quietFrom: _int(j['quietFrom']),
+        quietTo: _int(j['quietTo']),
+        lang: j['lang'] == 'en' ? 'en' : 'ar',
+      );
+
+  final Set<String> enabled;
+  final String dailyAt;
+
+  /// 0 = Sunday ... 6 = Saturday.
+  final Set<int> days;
+  final int quietFrom;
+  final int quietTo;
+  final String lang;
+
+  Map<String, Object?> toJson() => {
+        'enabled': enabled.toList(),
+        'dailyAt': dailyAt,
+        'days': (days.toList()..sort()),
+        'quietFrom': quietFrom,
+        'quietTo': quietTo,
+        'lang': lang,
+      };
+
+  ReminderSettings copyWith({Set<String>? enabled, String? dailyAt, Set<int>? days, int? quietFrom, int? quietTo, String? lang}) =>
+      ReminderSettings(
+        enabled: enabled ?? this.enabled,
+        dailyAt: dailyAt ?? this.dailyAt,
+        days: days ?? this.days,
+        quietFrom: quietFrom ?? this.quietFrom,
+        quietTo: quietTo ?? this.quietTo,
+        lang: lang ?? this.lang,
+      );
+}
+
+class ParentSettings {
+  const ParentSettings(this.llmProvider, this.claudeAvailable);
+  factory ParentSettings.fromJson(Map<String, dynamic> j) =>
+      ParentSettings(j['llmProvider'] == 'claude' ? 'claude' : 'local', j['claudeAvailable'] == true);
+  final String llmProvider;
+  final bool claudeAvailable;
 }
 
 class Topic {
@@ -65,25 +154,31 @@ class Topic {
 }
 
 class Meta {
-  const Meta({required this.topics, required this.pinSet});
+  const Meta({required this.topics, required this.pinSet, this.speech = false});
   factory Meta.fromJson(Map<String, dynamic> j) => Meta(
         topics: (j['topics'] as List? ?? const [])
             .map((t) => Topic(_str(_map(t)['key']), _str(_map(t)['ar'])))
             .toList(),
         pinSet: j['pinSet'] == true,
+        speech: j['speech'] == true,
       );
   final List<Topic> topics;
   final bool pinSet;
+
+  /// The server offers Whisper + Kokoro speech.
+  final bool speech;
 }
 
-enum ActivityType { none, choosePicture, sayPicture }
+enum ActivityType { none, choosePicture, repeatAfterMe, sayPicture, talkFriend }
 
 class Activity {
   const Activity(this.type, this.target, this.options);
   factory Activity.fromJson(Map<String, dynamic> j) => Activity(
         switch (j['type']) {
           'choose_picture' => ActivityType.choosePicture,
+          'repeat_after_me' => ActivityType.repeatAfterMe,
           'say_picture' => ActivityType.sayPicture,
+          'talk_friend' => ActivityType.talkFriend,
           _ => ActivityType.none,
         },
         _str(j['target']),
@@ -113,6 +208,7 @@ class Turn {
     required this.isCorrect,
     required this.corrected,
     required this.reply,
+    this.replyAr = '',
     required this.explanationAr,
     required this.newSentenceEn,
     required this.newSentenceAr,
@@ -126,6 +222,7 @@ class Turn {
       isCorrect: j['isCorrect'] != false,
       corrected: _str(j['corrected']),
       reply: _str(j['reply']),
+      replyAr: _str(j['replyAr']),
       explanationAr: _str(j['explanationAr']),
       newSentenceEn: _str(ns['en']),
       newSentenceAr: _str(ns['ar']),
@@ -137,6 +234,9 @@ class Turn {
   final bool isCorrect;
   final String corrected;
   final String reply;
+
+  /// Arabic translation of [reply]: always shown for beginners, on tap for free talk.
+  final String replyAr;
   final String explanationAr;
   final String newSentenceEn;
   final String newSentenceAr;
@@ -148,17 +248,21 @@ class Turn {
 }
 
 class TurnResult {
-  const TurnResult(this.sessionId, this.turn, this.savedSentenceId, this.minutesLeft);
+  const TurnResult(this.sessionId, this.turn, this.savedSentenceId, this.minutesLeft, {this.promoted = false});
   factory TurnResult.fromJson(Map<String, dynamic> j) => TurnResult(
         _int(j['sessionId']),
         Turn.fromJson(_map(j['turn'])),
         _intOrNull(j['savedSentenceId']),
         _intOrNull(j['minutesLeft']),
+        promoted: j['promoted'] == true,
       );
   final int sessionId;
   final Turn turn;
   final int? savedSentenceId;
   final int? minutesLeft;
+
+  /// A beginner has just moved up to free talk.
+  final bool promoted;
 }
 
 class WordMark {

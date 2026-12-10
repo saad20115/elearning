@@ -15,6 +15,7 @@ export type ServiceErrorCode =
   | 'outside_hours'
   | 'model_unavailable'
   | 'bad_model_output'
+  | 'speech_unavailable'
   | 'invalid_input';
 
 export class ServiceError extends Error {
@@ -30,6 +31,8 @@ export class ServiceError extends Error {
 const HISTORY_MESSAGES = 12;
 const RECENT_MISTAKES = 5;
 const STREAK_LOOKBACK_DAYS = 60;
+export const GRADUATION_SENTENCES = 100;
+export const GRADUATION_STREAK = 5;
 
 export interface TurnInput {
   text: string;
@@ -44,6 +47,8 @@ export interface TurnResult {
   turn: Turn;
   savedSentenceId: number | null;
   minutesLeft: number | null;
+  /** Set once, when a beginner has just moved to free talk. */
+  promoted?: boolean;
 }
 
 export interface SessionSummary {
@@ -137,7 +142,7 @@ export class Service {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const raw = await this.llm.chat(system, history, TURN_SCHEMA);
-        return parseTurn(raw, profile.track);
+        return parseTurn(raw, profile.track, Math.random, profile.games);
       } catch (err) {
         if (err instanceof LlmUnavailableError) {
           throw new ServiceError('model_unavailable', 503, err.message);
@@ -216,7 +221,20 @@ export class Service {
       arabicBridgeCount: session.arabicBridgeCount + (input.lang === 'ar' ? 1 : 0),
       newSentences: session.newSentences + (savedSentenceId ? 1 : 0),
     });
-    return { sessionId, turn, savedSentenceId, minutesLeft };
+    const promoted = await this.trackGraduation(profile, input.lang === 'en' && turn.isCorrect && input.hintLevel === 0);
+    return { sessionId, turn, savedSentenceId, minutesLeft, ...(promoted ? { promoted } : {}) };
+  }
+
+  /** Beginners move to free talk after 100 saved sentences and 5 unaided answers in a row. */
+  private async trackGraduation(profile: Profile, unaided: boolean): Promise<boolean> {
+    if (profile.track !== 'beginner') return false;
+    const streak = unaided ? profile.noHintStreak + 1 : 0;
+    if (streak >= GRADUATION_STREAK && (await this.store.countSentences(profile.id)) >= GRADUATION_SENTENCES) {
+      await this.store.updateProfile(profile.id, { track: 'free', level: 'A2', noHintStreak: 0 });
+      return true;
+    }
+    if (streak !== profile.noHintStreak) await this.store.updateProfile(profile.id, { noHintStreak: streak });
+    return false;
   }
 
   /** Learner repeated a sentence; compares and, for a saved sentence, updates its review. */

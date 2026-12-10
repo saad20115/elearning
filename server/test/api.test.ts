@@ -3,6 +3,7 @@ import { beforeEach, describe, it } from 'node:test';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.ts';
 import { LlmUnavailableError, type LlmClient } from '../src/llm.ts';
+import type { SpeechClient } from '../src/speech.ts';
 import { MemoryStore } from '../src/store/memory.ts';
 import type { Message } from '../src/types.ts';
 
@@ -41,7 +42,7 @@ let store: MemoryStore;
 let llm: FakeLlm;
 let app: FastifyInstance;
 
-async function req(method: 'GET' | 'POST' | 'PATCH', url: string, payload?: object, headers: Record<string, string> = AUTH) {
+async function req(method: 'GET' | 'POST' | 'PATCH' | 'PUT', url: string, payload?: object, headers: Record<string, string> = AUTH) {
   const res = await app.inject({ method, url, payload, headers });
   return { status: res.statusCode, body: res.body ? (res.json() as Record<string, any>) : {} };
 }
@@ -238,5 +239,104 @@ describe('memory', () => {
     assert.equal(round.body.sentences.length, 5);
     // The due sentences are woven into the teacher's instructions.
     assert.match(llm.calls[0]!.system, /Sentence number 0\./);
+  });
+});
+
+describe('server speech', () => {
+  class FakeSpeech implements SpeechClient {
+    heard: { bytes: number; mime: string; lang: string }[] = [];
+    spoken = 0;
+    async transcribe(audio: Uint8Array, mimeType: string, lang: 'en' | 'ar') {
+      this.heard.push({ bytes: audio.length, mime: mimeType, lang });
+      return 'I went to work';
+    }
+    async speak(text: string) {
+      this.spoken++;
+      return { audio: new TextEncoder().encode(`mp3:${text}`), mimeType: 'audio/mpeg' };
+    }
+  }
+
+  it('is off unless configured', async () => {
+    assert.equal((await req('GET', '/meta')).body.speech, false);
+    assert.equal((await req('POST', '/speech/speak', { text: 'Hi' })).status, 404);
+  });
+
+  it('transcribes uploaded audio and speaks text, caching repeats', async () => {
+    const speech = new FakeSpeech();
+    app = buildApp({ store, llm, familyToken: TOKEN, timeZone: 'Asia/Riyadh', now: () => clock, speech });
+    assert.equal((await req('GET', '/meta')).body.speech, true);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/speech/transcribe?lang=ar',
+      payload: Buffer.from([1, 2, 3, 4]),
+      headers: { ...AUTH, 'content-type': 'audio/mp4' },
+    });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.json().text, 'I went to work');
+    assert.deepEqual(speech.heard, [{ bytes: 4, mime: 'audio/mp4', lang: 'ar' }]);
+
+    const tts = await app.inject({ method: 'POST', url: '/speech/speak', payload: { text: 'Hello Sara' }, headers: AUTH });
+    assert.equal(tts.headers['content-type'], 'audio/mpeg');
+    assert.equal(tts.body, 'mp3:Hello Sara');
+    await app.inject({ method: 'POST', url: '/speech/speak', payload: { text: 'Hello Sara' }, headers: AUTH });
+    assert.equal(speech.spoken, 1);
+  });
+
+  it('still needs the family token', async () => {
+    app = buildApp({ store, llm, familyToken: TOKEN, timeZone: 'Asia/Riyadh', speech: new FakeSpeech() });
+    const res = await app.inject({ method: 'POST', url: '/speech/transcribe', payload: Buffer.from([1]), headers: { 'content-type': 'audio/wav' } });
+    assert.equal(res.statusCode, 401);
+  });
+});
+
+describe('model choice', () => {
+  it('parents can pick Claude only when the server has a key', async () => {
+    await setup('free');
+    assert.equal((await req('PUT', '/parent/settings', { llmProvider: 'claude' }, PARENT)).status, 400);
+    app = buildApp({ store, llm, familyToken: TOKEN, timeZone: 'Asia/Riyadh', now: () => clock, claudeAvailable: true });
+    const res = await req('PUT', '/parent/settings', { llmProvider: 'claude' }, PARENT);
+    assert.deepEqual(res.body, { llmProvider: 'claude', claudeAvailable: true });
+    assert.equal(await store.getLlmProvider(), 'claude');
+    assert.equal((await req('GET', '/parent/settings')).status, 403);
+  });
+});
+
+describe('tracks and settings', () => {
+  it('a beginner moves to free talk after 100 sentences and 5 unaided answers', async () => {
+    const id = await setup('beginner');
+    const many = Array.from({ length: 100 }, (_, i) => ({ en: `Saved sentence ${i}.` }));
+    await req('POST', `/profiles/${id}/import`, { sentences: many }, PARENT);
+    const { body: s } = await req('POST', `/profiles/${id}/sessions`);
+
+    // A hint resets the streak.
+    for (let i = 0; i < 4; i++) await req('POST', `/sessions/${s.sessionId}/turns`, { text: 'I am fine' });
+    await req('POST', `/sessions/${s.sessionId}/turns`, { text: 'I am fine', hintLevel: 3 });
+    assert.equal((await store.getProfile(id))!.noHintStreak, 0);
+
+    let last: Record<string, any> = {};
+    for (let i = 0; i < 5; i++) last = (await req('POST', `/sessions/${s.sessionId}/turns`, { text: 'I am fine' })).body;
+    assert.equal(last.promoted, true);
+    assert.equal((await store.getProfile(id))!.track, 'free');
+  });
+
+  it('parents switch kid games on and off', async () => {
+    const id = await setup('kid');
+    assert.equal((await store.getProfile(id))!.games.length, 4);
+    const res = await req('PATCH', `/profiles/${id}`, { games: ['say_picture'] }, PARENT);
+    assert.deepEqual(res.body.profile.games, ['say_picture']);
+    assert.equal((await req('PATCH', `/profiles/${id}`, { games: ['chess'] }, PARENT)).status, 400);
+  });
+
+  it('adults set their own reminders; a kid\'s need the PIN', async () => {
+    const adult = await setup('free');
+    const kid = (await req('POST', '/profiles', { name: 'Omar', track: 'kid' }, PARENT)).body.profile.id;
+    const settings = { enabled: ['daily', 'weekly'], dailyAt: '20:00', days: [0, 1, 2, 3, 4], lang: 'ar' };
+    const own = await req('PUT', `/profiles/${adult}/reminders`, settings);
+    assert.equal(own.status, 200);
+    assert.equal(own.body.reminders.quietFrom, 23);
+    assert.equal((await req('PUT', `/profiles/${kid}/reminders`, settings)).status, 403);
+    assert.equal((await req('PUT', `/profiles/${kid}/reminders`, settings, PARENT)).status, 200);
+    assert.equal((await req('PUT', `/profiles/${adult}/reminders`, { ...settings, dailyAt: '25:00' })).status, 400);
   });
 });

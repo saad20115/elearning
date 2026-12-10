@@ -19,9 +19,45 @@ export interface Profile {
   allowedTo: number;
   /** Topics the conversation is kept to (kid track). Empty = defaults. */
   topics: string[];
+  /** Kid games the parent allows inside the conversation. */
+  games: KidGame[];
+  /** Beginner: answers in a row said correctly without a hint. */
+  noHintStreak: number;
+  /** Reminder settings; null = defaults. */
+  reminders: ReminderSettings | null;
 }
 
-export type NewProfile = Omit<Profile, 'id'>;
+export type NewProfile = Omit<Profile, 'id' | 'noHintStreak'> & { noHintStreak?: number };
+
+export type KidGame = 'choose_picture' | 'repeat_after_me' | 'say_picture' | 'talk_friend';
+export const KID_GAMES: readonly KidGame[] = ['choose_picture', 'repeat_after_me', 'say_picture', 'talk_friend'];
+
+export type ReminderKind = 'daily' | 'streak' | 'comeback' | 'weekly';
+export const REMINDER_KINDS: readonly ReminderKind[] = ['daily', 'streak', 'comeback', 'weekly'];
+
+export interface ReminderSettings {
+  /** Kinds switched on. The due-review count rides on the daily reminder. */
+  enabled: ReminderKind[];
+  /** Daily reminder time, local "HH:MM". */
+  dailyAt: string;
+  /** Days of the week for the daily reminder, 0 = Sunday. */
+  days: number[];
+  /** No notifications from quietFrom to quietTo (local hours). */
+  quietFrom: number;
+  quietTo: number;
+  lang: 'ar' | 'en';
+}
+
+export const DEFAULT_REMINDERS: ReminderSettings = {
+  enabled: ['daily', 'streak', 'comeback', 'weekly'],
+  dailyAt: '21:00',
+  days: [0, 1, 2, 3, 4, 5, 6],
+  quietFrom: 23,
+  quietTo: 7,
+  lang: 'ar',
+};
+
+export type LlmProvider = 'local' | 'claude';
 
 export interface Session {
   id: number;

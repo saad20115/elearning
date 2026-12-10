@@ -1,13 +1,17 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../api.dart';
 import '../models.dart';
+import '../notifications.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'add_profile_screen.dart';
 import 'conversation_screen.dart';
 import 'parent_screen.dart';
 import 'pin_screen.dart';
+import 'reminders_screen.dart';
 
 /// "Who is practicing today?"
 class HomeScreen extends StatefulWidget {
@@ -64,6 +68,12 @@ class _HomeScreenState extends State<HomeScreen> {
     await _load();
   }
 
+  /// Adults set their own reminders (long-press their card); kids' are in the parent area.
+  Future<void> _openReminders(Profile p) async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => RemindersScreen(api: widget.api, profile: p)));
+    await _load();
+  }
+
   Future<void> _start(Profile p) async {
     try {
       final status = await widget.api.status(p.id);
@@ -72,6 +82,8 @@ class _HomeScreenState extends State<HomeScreen> {
         showMessage(context, ApiException(403, status.blocked!, '').arabic);
         return;
       }
+      // An adult practicing on this phone gets their own reminders here.
+      if (!p.isKid) unawaited(Notifications.register(widget.api, profileId: p.id));
       await Navigator.of(context).push(
         MaterialPageRoute(builder: (_) => ConversationScreen(api: widget.api, profile: p)),
       );
@@ -109,7 +121,10 @@ class _HomeScreenState extends State<HomeScreen> {
         mainAxisSpacing: 16,
         crossAxisSpacing: 16,
         childAspectRatio: 0.85,
-        children: [for (final p in profiles) _ProfileCard(profile: p, onTap: () => _start(p))],
+        children: [
+          for (final p in profiles)
+            _ProfileCard(profile: p, onTap: () => _start(p), onLongPress: p.isKid ? null : () => _openReminders(p)),
+        ],
       );
     }
     return Scaffold(
@@ -133,9 +148,10 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 class _ProfileCard extends StatelessWidget {
-  const _ProfileCard({required this.profile, required this.onTap});
+  const _ProfileCard({required this.profile, required this.onTap, this.onLongPress});
   final Profile profile;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -151,6 +167,7 @@ class _ProfileCard extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(28),
         onTap: onTap,
+        onLongPress: onLongPress,
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Column(

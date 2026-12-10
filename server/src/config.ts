@@ -8,6 +8,16 @@ export interface Config {
   ollamaModel: string;
   llmTimeoutMs: number;
   timeZone: string;
+  /** Optional backup teacher. Empty = Claude is not used. */
+  anthropicApiKey: string;
+  claudeModel: string;
+  /** speaches server (Whisper + Kokoro). Empty = the app uses the phone's speech. */
+  speechUrl: string;
+  sttModel: string;
+  ttsModel: string;
+  ttsVoice: string;
+  /** Path to the Firebase service-account JSON. Empty = no reminders are sent. */
+  firebaseServiceAccount: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -31,5 +41,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ollamaModel: env.OLLAMA_MODEL ?? 'qwen2.5:7b',
     llmTimeoutMs: Number(env.LLM_TIMEOUT_MS ?? 60000),
     timeZone,
+    anthropicApiKey: env.ANTHROPIC_API_KEY ?? '',
+    claudeModel: env.CLAUDE_MODEL || 'claude-haiku-5-5',
+    speechUrl: env.SPEECH_URL ?? '',
+    sttModel: env.STT_MODEL || 'Systran/faster-whisper-small',
+    ttsModel: env.TTS_MODEL || 'speaches-ai/Kokoro-82M-v1.0-ONNX',
+    ttsVoice: env.TTS_VOICE || 'af_heart',
+    firebaseServiceAccount: env.FIREBASE_SERVICE_ACCOUNT ?? '',
   };
 }

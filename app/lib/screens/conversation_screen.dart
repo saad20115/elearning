@@ -28,9 +28,17 @@ class _Item {
   final Turn? turn;
   final int? savedSentenceId;
   MatchResult? match;
+
+  /// The kid's game turn is done (right picture, or the repeat was accepted).
   bool pictureAnswered = false;
   final Set<String> wrongPictures = {};
+  int repeatTries = 0;
+
+  /// Free talk: the Arabic translation is shown on tap.
+  bool showArabic = false;
 }
+
+const _idleHintDelay = Duration(seconds: 8);
 
 /// One conversation. Kids' picture games appear as turns inside it.
 class ConversationScreen extends StatefulWidget {
@@ -46,7 +54,8 @@ class ConversationScreen extends StatefulWidget {
 enum _Listening { none, reply, replyArabic, repeat }
 
 class _ConversationScreenState extends State<ConversationScreen> {
-  late final Voice _voice = widget.voice ?? Voice();
+  late final Voice _voice = widget.voice ?? Voice.create(widget.api, serverSpeech: widget.api.serverSpeech);
+  Timer? _idleHint;
   final _items = <_Item>[];
   final _scroll = ScrollController();
   final _textCtrl = TextEditingController();
@@ -76,6 +85,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   @override
   void dispose() {
     _ticker?.cancel();
+    _idleHint?.cancel();
     _voice.dispose();
     _scroll.dispose();
     _textCtrl.dispose();
@@ -119,7 +129,36 @@ class _ConversationScreenState extends State<ConversationScreen> {
       _hintLevel = 0;
     });
     _scrollDown();
-    _voice.speak(r.turn.reply);
+    _voice.speak(r.turn.reply).then((_) => _armIdleHint());
+    if (r.promoted) _celebratePromotion();
+  }
+
+  /// Beginners: the first hint step appears by itself if they stay silent.
+  void _armIdleHint() {
+    _idleHint?.cancel();
+    if (_p.track != Track.beginner || !mounted) return;
+    _idleHint = Timer(_idleHintDelay, () {
+      final hint = _lastTeacher?.turn?.hint;
+      if (!mounted || _waiting || _listening != _Listening.none || _hintLevel > 0) return;
+      if (hint == null || hint.steps == 0) return;
+      setState(() => _hintLevel = 1);
+      _scrollDown();
+    });
+  }
+
+  Future<void> _celebratePromotion() async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: const Illustration('parrot', size: 96),
+        title: const Text('مبروك! انتقلت للمحادثة الحرة', textAlign: TextAlign.center),
+        content: const Text(
+          'حفظت 100 جملة وأجبت 5 مرات متتالية بدون مساعدة. من الآن نتكلم بحرية أكثر، والترجمة تظهر عند الضغط.',
+          textAlign: TextAlign.center,
+        ),
+        actions: [FilledButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('يلا!'))],
+      ),
+    );
   }
 
   void _scrollDown() {
@@ -134,6 +173,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final id = _sessionId;
     text = text.trim();
     if (id == null || text.isEmpty || _waiting) return;
+    _idleHint?.cancel();
     setState(() {
       _items.add(_Item.user(text, arabic: arabic));
       _waiting = true;
@@ -165,6 +205,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       setState(() => _typing = true);
       return;
     }
+    _idleHint?.cancel();
     setState(() {
       _listening = mode;
       _partial = '';
@@ -176,6 +217,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
         setState(() => _partial = words);
         if (!isFinal) return;
         setState(() => _listening = _Listening.none);
+        if (words.trim().isEmpty) {
+          setState(() => _partial = '');
+          _armIdleHint();
+          return;
+        }
         if (mode == _Listening.repeat && repeatOf != null) {
           _checkRepeat(repeatOf, words);
         } else {
@@ -189,15 +235,33 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final id = _sessionId;
     final turn = item.turn;
     if (id == null || turn == null || spoken.trim().isEmpty) return;
+    final game = _p.isKid && turn.activity.type == ActivityType.repeatAfterMe;
     try {
       final m = await widget.api.attempt(id,
-          expected: turn.practiceSentence, spoken: spoken, sentenceId: item.savedSentenceId, hintLevel: _hintLevel);
+          expected: game ? turn.activity.target : turn.practiceSentence,
+          spoken: spoken,
+          sentenceId: game ? null : item.savedSentenceId,
+          hintLevel: _hintLevel);
       if (!mounted) return;
       setState(() {
         item.match = m;
+        item.repeatTries++;
         _partial = '';
       });
-      if (m.passed) _voice.speak(_p.isKid ? 'Great job!' : 'Well done!');
+      if (!game) {
+        if (m.passed) _voice.speak(_p.isKid ? 'Great job!' : 'Well done!');
+        return;
+      }
+      // "Repeat after me" inside the conversation: no losing. A good try after
+      // two attempts also moves the conversation on.
+      if (m.passed || item.repeatTries >= 2) {
+        setState(() => item.pictureAnswered = true);
+        await _voice.speak(m.passed ? 'Great job!' : 'Good try!');
+        _send(spoken);
+      } else {
+        await _voice.speak('Almost! Listen again.');
+        await _voice.speak(turn.activity.target);
+      }
     } on ApiException catch (e) {
       if (mounted) showMessage(context, e.arabic);
     }
@@ -206,13 +270,23 @@ class _ConversationScreenState extends State<ConversationScreen> {
   void _pickPicture(_Item item, String key) {
     final turn = item.turn;
     if (turn == null || item.pictureAnswered || _waiting) return;
+    final target = turn.activity.target;
     final word = pictureWords[key]?.$1 ?? key;
-    if (key == turn.activity.target) {
+    final targetWord = pictureWords[target]?.$1 ?? target;
+    if (key == target) {
       setState(() => item.pictureAnswered = true);
       _send('The $word!');
-    } else {
+    } else if (item.wrongPictures.isEmpty) {
+      // The character names what was picked, then asks again.
       setState(() => item.wrongPictures.add(key));
-      _voice.speak('Try again!');
+      _voice.speak('That is the $word. Where is the $targetWord?');
+    } else {
+      // Second miss: the character shows the right answer and the talk goes on.
+      setState(() {
+        item.wrongPictures.add(key);
+        item.pictureAnswered = true;
+      });
+      _voice.speak('This is the $targetWord!').then((_) => _send('The $targetWord!'));
     }
   }
 
@@ -220,8 +294,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
     if (_finishing) return;
     _finishing = true;
     _ticker?.cancel();
+    _idleHint?.cancel();
     final nav = Navigator.of(context);
     await _voice.stopListening();
+    if (timeUp) {
+      setState(() {});
+      await _voice.speak(_p.isKid ? "Time's up! I loved talking with you. Bye bye!" : "Time's up. See you tomorrow!");
+    }
     final id = _sessionId;
     if (id == null) {
       nav.pop();
@@ -305,8 +384,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
                                 : _TeacherBubble(
                                     item: _items[i],
                                     isLast: identical(_items[i], _lastTeacher),
-                                    kid: _p.isKid,
+                                    track: _p.track,
                                     hintLevel: _hintLevel,
+                                    onToggleArabic: () => setState(() => _items[i].showArabic = !_items[i].showArabic),
                                     listeningRepeat: _listening == _Listening.repeat,
                                     onSpeak: (s) => _voice.speak(s),
                                     onSpeakArabic: (s) => _voice.speak(s, arabic: true),
@@ -331,6 +411,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
   Widget _controls(BuildContext context) {
     final hint = _lastTeacher?.turn?.hint;
     final canHint = hint != null && _hintLevel < hint.steps;
+    // Kids talk only: no keyboard and no hint button (Polly helps inside the talk).
+    final kid = _p.isKid;
     final busy = _waiting || _sessionId == null;
     final listeningReply = _listening == _Listening.reply;
     return Container(
@@ -342,7 +424,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (_typing)
+          if (_typing && !kid)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: Directionality(
@@ -370,11 +452,20 @@ class _ConversationScreenState extends State<ConversationScreen> {
             ),
           Row(
             children: [
-              _SideButton(
-                icon: Icons.lightbulb_outline_rounded,
-                label: 'مساعدة',
-                onTap: busy || !canHint ? null : () => setState(() => _hintLevel++),
-              ),
+              if (kid)
+                const SizedBox(width: 84)
+              else
+                _SideButton(
+                  icon: Icons.lightbulb_outline_rounded,
+                  label: 'مساعدة',
+                  onTap: busy || !canHint
+                      ? null
+                      : () {
+                          _idleHint?.cancel();
+                          setState(() => _hintLevel++);
+                          _scrollDown();
+                        },
+                ),
               Expanded(
                 child: Center(
                   child: GestureDetector(
@@ -412,7 +503,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
               ),
             ],
           ),
-          TextButton.icon(
+          if (!kid)
+            TextButton.icon(
             onPressed: () => setState(() => _typing = !_typing),
             icon: Icon(_typing ? Icons.keyboard_hide_outlined : Icons.keyboard_outlined, size: 18),
             label: Text(_typing ? 'إخفاء الكتابة' : 'اكتب بدل الكلام'),
@@ -485,8 +577,9 @@ class _TeacherBubble extends StatelessWidget {
   const _TeacherBubble({
     required this.item,
     required this.isLast,
-    required this.kid,
+    required this.track,
     required this.hintLevel,
+    required this.onToggleArabic,
     required this.listeningRepeat,
     required this.onSpeak,
     required this.onSpeakArabic,
@@ -496,8 +589,9 @@ class _TeacherBubble extends StatelessWidget {
 
   final _Item item;
   final bool isLast;
-  final bool kid;
+  final Track track;
   final int hintLevel;
+  final VoidCallback onToggleArabic;
   final bool listeningRepeat;
   final ValueChanged<String> onSpeak;
   final ValueChanged<String> onSpeakArabic;
@@ -509,6 +603,10 @@ class _TeacherBubble extends StatelessWidget {
     final t = Theme.of(context).textTheme;
     final turn = item.turn!;
     final practice = turn.practiceSentence;
+    final kid = track == Track.kid;
+    final activity = turn.activity.type;
+    // Arabic translation: always for beginners, on tap for free talk, never for kids.
+    final showArabic = turn.replyAr.isNotEmpty && (track == Track.beginner || (track == Track.free && item.showArabic));
     return Align(
       alignment: AlignmentDirectional.centerEnd,
       child: Container(
@@ -517,28 +615,65 @@ class _TeacherBubble extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             SoftCard(
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Flexible(child: En(item.text, style: t.titleMedium?.copyWith(height: 1.4))),
-                  IconButton(
-                    onPressed: () => onSpeak(item.text),
-                    icon: const Icon(Icons.volume_up_rounded, color: AppColors.primary),
-                    tooltip: 'استمع',
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(child: En(item.text, style: t.titleMedium?.copyWith(height: 1.4))),
+                      IconButton(
+                        onPressed: () => onSpeak(item.text),
+                        icon: const Icon(Icons.volume_up_rounded, color: AppColors.primary),
+                        tooltip: 'استمع',
+                      ),
+                    ],
                   ),
+                  if (showArabic)
+                    Text(turn.replyAr, style: t.bodyLarge?.copyWith(color: AppColors.muted, height: 1.5)),
+                  if (track == Track.free && turn.replyAr.isNotEmpty)
+                    TextButton(
+                      onPressed: onToggleArabic,
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(0, 32),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        foregroundColor: AppColors.muted,
+                      ),
+                      child: Text(item.showArabic ? 'إخفاء الترجمة' : 'ترجمة'),
+                    ),
                 ],
               ),
             ),
-            // Kid picture game, inside the conversation.
-            if (kid && turn.activity.type == ActivityType.choosePicture) ...[
+            // Kid games, as turns inside the conversation.
+            if (kid && activity == ActivityType.choosePicture) ...[
               const SizedBox(height: 8),
               _PictureChoices(item: item, onPick: onPicture),
             ],
-            if (kid && turn.activity.type == ActivityType.sayPicture) ...[
+            if (kid && activity == ActivityType.sayPicture) ...[
               const SizedBox(height: 8),
               SoftCard(color: AppColors.yellowSoft, child: Illustration(turn.activity.target, size: 140)),
             ],
-            if (practice.isNotEmpty && !turn.isCorrect) ...[
+            if (kid && activity == ActivityType.talkFriend && turn.activity.options.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              SoftCard(
+                color: AppColors.skySoft,
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  for (final key in turn.activity.options)
+                    Padding(padding: const EdgeInsets.all(4), child: Illustration(key, size: 72)),
+                ]),
+              ),
+            ],
+            if (kid && activity == ActivityType.repeatAfterMe && turn.activity.target.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              _RepeatCard(
+                item: item,
+                listening: listeningRepeat,
+                onSpeak: onSpeak,
+                onRepeat: onRepeat,
+              ),
+            ],
+            if (practice.isNotEmpty && !turn.isCorrect && !(kid && activity == ActivityType.repeatAfterMe)) ...[
               const SizedBox(height: 8),
               SoftCard(
                 color: AppColors.greenSoft,
@@ -589,6 +724,58 @@ class _TeacherBubble extends StatelessWidget {
             ],
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// "Repeat after me": Polly says a short sentence, the kid says it back.
+class _RepeatCard extends StatelessWidget {
+  const _RepeatCard({required this.item, required this.listening, required this.onSpeak, required this.onRepeat});
+  final _Item item;
+  final bool listening;
+  final ValueChanged<String> onSpeak;
+  final VoidCallback onRepeat;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final target = item.turn!.activity.target;
+    final match = item.match;
+    return SoftCard(
+      color: AppColors.greenSoft,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('ردّد مثلي', style: t.labelLarge?.copyWith(color: AppColors.green, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 4),
+          if (match != null) WordMarks(match) else En(target, style: t.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+          if (match != null && item.pictureAnswered) ...[
+            const SizedBox(height: 4),
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              for (var i = 0; i < 3; i++)
+                Icon(Icons.star_rounded, color: i < (match.passed ? 3 : 2) ? const Color(0xFFFFC23D) : AppColors.line),
+            ]),
+          ],
+          if (!item.pictureAnswered) ...[
+            const SizedBox(height: 8),
+            Wrap(spacing: 8, children: [
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(minimumSize: const Size(0, 52)),
+                onPressed: () => onSpeak(target),
+                icon: const Icon(Icons.volume_up_rounded),
+                label: const Text('اسمع'),
+              ),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(minimumSize: const Size(0, 52), backgroundColor: AppColors.green),
+                onPressed: onRepeat,
+                icon: Icon(listening ? Icons.stop_rounded : Icons.mic_rounded),
+                label: const Text('قلها'),
+              ),
+            ]),
+          ],
+        ],
       ),
     );
   }

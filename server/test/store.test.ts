@@ -1,4 +1,4 @@
-// The same checks run on the in-memory store and, when TEST_DATABASE_URL is
+﻿// The same checks run on the in-memory store and, when TEST_DATABASE_URL is
 // set, on PostgreSQL (e.g. a throwaway docker container).
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
@@ -26,14 +26,37 @@ function contract(name: string, make: () => Promise<Store>, skip: string | false
     it('creates, lists and patches profiles', async () => {
       const p = await store.createProfile({
         name: 'Sara', track: 'kid', avatar: 'girl', level: 'A1', age: 7,
-        dailyMinutes: 10, allowedFrom: 16, allowedTo: 20, topics: ['animals'],
+        dailyMinutes: 10, allowedFrom: 16, allowedTo: 20, topics: ['animals'], games: ['say_picture'], reminders: null,
       });
       assert.ok(p.id > 0);
       const patched = await store.updateProfile(p.id, { dailyMinutes: 15, topics: ['food', 'colors'] });
       assert.equal(patched?.dailyMinutes, 15);
       assert.deepEqual(patched?.topics, ['food', 'colors']);
       assert.equal(patched?.name, 'Sara');
+      assert.deepEqual(patched?.games, ['say_picture']);
+      assert.equal(patched?.noHintStreak, 0);
       assert.equal(await store.updateProfile(99999, { name: 'x' }), null);
+
+      const reminders = { enabled: ['daily' as const], dailyAt: '20:30', days: [5, 6], quietFrom: 22, quietTo: 6, lang: 'en' as const };
+      const withReminders = await store.updateProfile(p.id, { reminders, noHintStreak: 3 });
+      assert.deepEqual(withReminders?.reminders, reminders);
+      assert.equal(withReminders?.noHintStreak, 3);
+    });
+
+    it('stores devices, sent reminders and the model choice', async () => {
+      await store.saveDeviceToken('dev-a', 'ios', null);
+      assert.ok((await store.listDevices()).some((d) => d.token === 'dev-a' && d.profileId === null));
+      await store.removeDevice('dev-a');
+      assert.ok(!(await store.listDevices()).some((d) => d.token === 'dev-a'));
+
+      const p = (await store.listProfiles())[0]!;
+      assert.equal(await store.markReminderSent(p.id, 'daily', '2026-12-10'), true);
+      assert.equal(await store.markReminderSent(p.id, 'daily', '2026-12-10'), false);
+
+      assert.equal(await store.getLlmProvider(), 'local');
+      await store.setLlmProvider('claude');
+      assert.equal(await store.getLlmProvider(), 'claude');
+      await store.setLlmProvider('local');
     });
 
     it('stores the PIN hash', async () => {
@@ -45,9 +68,9 @@ function contract(name: string, make: () => Promise<Store>, skip: string | false
     it('rejects duplicate sentences per profile, case-insensitively', async () => {
       const p = await store.createProfile({
         name: 'Dad', track: 'free', avatar: 'dad', level: 'A2', age: null,
-        dailyMinutes: 10, allowedFrom: 0, allowedTo: 24, topics: [],
+        dailyMinutes: 10, allowedFrom: 0, allowedTo: 24, topics: [], games: [], reminders: null,
       });
-      const input = { en: 'I work as an accountant.', ar: 'أعمل محاسبًا.', mistake: 'I am work accountant', topic: '', source: 'conversation' as const };
+      const input = { en: 'I work as an accountant.', ar: 'ط£ط¹ظ…ظ„ ظ…ط­ط§ط³ط¨ظ‹ط§.', mistake: 'I am work accountant', topic: '', source: 'conversation' as const };
       const s = await store.addSentence(p.id, input, (id) => newReview(id, NOW));
       assert.ok(s);
       assert.equal(await store.addSentence(p.id, { ...input, en: ' i work as an ACCOUNTANT. ' }, (id) => newReview(id, NOW)), null);
@@ -57,7 +80,7 @@ function contract(name: string, make: () => Promise<Store>, skip: string | false
     it('finds due items, saves reviews, and releases the import queue in order', async () => {
       const p = await store.createProfile({
         name: 'Ahmed', track: 'beginner', avatar: 'boy', level: 'A1', age: null,
-        dailyMinutes: 10, allowedFrom: 0, allowedTo: 24, topics: [],
+        dailyMinutes: 10, allowedFrom: 0, allowedTo: 24, topics: [], games: [], reminders: null,
       });
       const a = (await store.addSentence(p.id, { en: 'Good morning.', ar: '', mistake: 'Good mornings', topic: '', source: 'conversation' }, (id) => newReview(id, NOW)))!;
       for (const en of ['One.', 'Two.', 'Three.']) {

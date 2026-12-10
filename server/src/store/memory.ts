@@ -1,6 +1,15 @@
 // In-memory store: used by the tests and for running the server without a database.
-import type { Attempt, DueItem, Message, NewProfile, Profile, Review, Role, Sentence, Session } from '../types.ts';
-import type { NewSentence, ProfilePatch, SessionPatch, Store } from './store.ts';
+import type { Attempt, DueItem, LlmProvider, Message, NewProfile, Profile, Review, Role, Sentence, Session } from '../types.ts';
+import type { Device, NewSentence, ProfilePatch, SessionPatch, Store } from './store.ts';
+
+function copyProfile(p: Profile): Profile {
+  return {
+    ...p,
+    topics: [...p.topics],
+    games: [...p.games],
+    reminders: p.reminders ? { ...p.reminders, enabled: [...p.reminders.enabled], days: [...p.reminders.days] } : null,
+  };
+}
 
 export class MemoryStore implements Store {
   private profiles = new Map<number, Profile>();
@@ -11,29 +20,31 @@ export class MemoryStore implements Store {
   readonly attempts: Attempt[] = [];
   private devices = new Map<string, { platform: string; profileId: number | null }>();
   private pinHash: string | null = null;
+  private sentReminders = new Set<string>();
+  private llmProvider: LlmProvider = 'local';
   private ids = { profile: 0, session: 0, sentence: 0 };
 
   async listProfiles(): Promise<Profile[]> {
-    return [...this.profiles.values()].map((p) => ({ ...p, topics: [...p.topics] }));
+    return [...this.profiles.values()].map(copyProfile);
   }
 
   async getProfile(id: number): Promise<Profile | null> {
     const p = this.profiles.get(id);
-    return p ? { ...p, topics: [...p.topics] } : null;
+    return p ? copyProfile(p) : null;
   }
 
   async createProfile(input: NewProfile): Promise<Profile> {
-    const p: Profile = { ...input, topics: [...input.topics], id: ++this.ids.profile };
+    const p = copyProfile({ noHintStreak: 0, ...input, id: ++this.ids.profile });
     this.profiles.set(p.id, p);
-    return { ...p };
+    return copyProfile(p);
   }
 
   async updateProfile(id: number, patch: ProfilePatch): Promise<Profile | null> {
     const p = this.profiles.get(id);
     if (!p) return null;
-    const next = { ...p, ...patch, id };
+    const next = copyProfile({ ...p, ...patch, id });
     this.profiles.set(id, next);
-    return { ...next };
+    return copyProfile(next);
   }
 
   async getPinHash(): Promise<string | null> {
@@ -166,6 +177,29 @@ export class MemoryStore implements Store {
 
   async saveDeviceToken(token: string, platform: string, profileId: number | null): Promise<void> {
     this.devices.set(token, { platform, profileId });
+  }
+
+  async listDevices(): Promise<Device[]> {
+    return [...this.devices.entries()].map(([token, d]) => ({ token, ...d }));
+  }
+
+  async removeDevice(token: string): Promise<void> {
+    this.devices.delete(token);
+  }
+
+  async markReminderSent(profileId: number, kind: string, key: string): Promise<boolean> {
+    const id = `${profileId}|${kind}|${key}`;
+    if (this.sentReminders.has(id)) return false;
+    this.sentReminders.add(id);
+    return true;
+  }
+
+  async getLlmProvider(): Promise<LlmProvider> {
+    return this.llmProvider;
+  }
+
+  async setLlmProvider(provider: LlmProvider): Promise<void> {
+    this.llmProvider = provider;
   }
 
   async close(): Promise<void> {}

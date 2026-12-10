@@ -4,6 +4,7 @@ import 'package:elearning_app/api.dart';
 import 'package:elearning_app/main.dart';
 import 'package:elearning_app/models.dart';
 import 'package:elearning_app/screens/pin_screen.dart';
+import 'package:elearning_app/screens/session_end_screen.dart';
 import 'package:elearning_app/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -58,6 +59,32 @@ void main() {
       expect(r.turn.practiceSentence, 'It is a cat.');
       expect(r.turn.hint.steps, 2);
     });
+
+    test('parses the new games, the translation and a promotion', () {
+      final r = TurnResult.fromJson({
+        'sessionId': 3,
+        'promoted': true,
+        'turn': {
+          'reply': 'Say it with me: I like cats.',
+          'replyAr': 'قلها معي: أحب القطط.',
+          'activity': {'type': 'repeat_after_me', 'target': 'I like cats.', 'options': []},
+        },
+      });
+      expect(r.promoted, isTrue);
+      expect(r.turn.replyAr, 'قلها معي: أحب القطط.');
+      expect(r.turn.activity.type, ActivityType.repeatAfterMe);
+      final friend = Activity.fromJson({'type': 'talk_friend', 'target': '', 'options': ['cat']});
+      expect(friend.type, ActivityType.talkFriend);
+    });
+
+    test('reminder settings round-trip and keep defaults', () {
+      final s = ReminderSettings.fromJson({'enabled': ['daily'], 'dailyAt': '20:30', 'days': [5, 0], 'quietFrom': 22, 'quietTo': 6, 'lang': 'en'});
+      expect(s.toJson(), {'enabled': ['daily'], 'dailyAt': '20:30', 'days': [0, 5], 'quietFrom': 22, 'quietTo': 6, 'lang': 'en'});
+      const d = ReminderSettings();
+      expect(d.dailyAt, '21:00');
+      expect(d.enabled, hasLength(4));
+      expect(Profile.fromJson({...profileJson(1, 'سارة', 'kid'), 'games': ['choose_picture']}).games, ['choose_picture']);
+    });
   });
 
   group('api', () {
@@ -86,6 +113,28 @@ void main() {
       }
       // A conversation request never carries the parent PIN.
       expect(seen.last.headers.containsKey('x-parent-pin'), isFalse);
+    });
+
+    test('server speech flag, kid reminders with the PIN, and the model choice', () async {
+      final seen = <http.Request>[];
+      final api = Api(
+        baseUrl: 'http://server',
+        token: 't',
+        client: fakeServer({
+          'GET /meta': (200, {'topics': [], 'pinSet': true, 'speech': true}),
+          'PUT /profiles/2/reminders': (200, {'reminders': const ReminderSettings(lang: 'en').toJson()}),
+          'PUT /parent/settings': (200, {'llmProvider': 'claude', 'claudeAvailable': true}),
+        }, seen),
+      );
+      await api.meta();
+      expect(api.serverSpeech, isTrue);
+      api.parentPin = '4821';
+      final saved = await api.setReminders(2, const ReminderSettings(lang: 'en'));
+      expect(saved.lang, 'en');
+      expect(seen.last.headers['x-parent-pin'], '4821');
+      final s = await api.setLlmProvider('claude');
+      expect(s.llmProvider, 'claude');
+      expect(jsonDecode(seen.last.body), {'llmProvider': 'claude'});
     });
 
     test('reports a network failure', () async {
@@ -118,6 +167,20 @@ void main() {
       expect(find.text('سارة'), findsOneWidget);
       expect(find.text('أحمد'), findsOneWidget);
       expect(Directionality.of(tester.element(find.text('سارة'))), TextDirection.rtl);
+    });
+
+    testWidgets('a kid gets a sticker at the end of a session', (tester) async {
+      final api = Api(baseUrl: 'http://server', token: 't', client: fakeServer({}, []));
+      final kid = Profile.fromJson(profileJson(1, 'سارة', 'kid'));
+      const summary = SessionSummary(8, 12, 4, 3, 2);
+      await tester.pumpWidget(wrap(SessionEndScreen(api: api, profile: kid, summary: summary)));
+      await tester.pumpAndSettle();
+      expect(find.text('ملصق جديد!'), findsOneWidget);
+
+      final adult = Profile.fromJson(profileJson(2, 'أحمد', 'free'));
+      await tester.pumpWidget(wrap(SessionEndScreen(api: api, profile: adult, summary: summary)));
+      await tester.pumpAndSettle();
+      expect(find.text('ملصق جديد!'), findsNothing);
     });
 
     testWidgets('first run asks to set up', (tester) async {

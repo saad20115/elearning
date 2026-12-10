@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -25,6 +26,7 @@ class ApiException implements Exception {
         'unauthorized' => 'رمز العائلة في إعدادات التطبيق غير صحيح.',
         'network' => 'لا يوجد اتصال بالسيرفر.',
         'session_ended' => 'انتهت هذه الجلسة.',
+        'speech_unavailable' => 'خدمة الصوت غير متاحة الآن.',
         _ => 'حدث خطأ، حاول مرة أخرى.',
       };
 
@@ -79,7 +81,14 @@ class Api {
     return json;
   }
 
-  Future<Meta> meta() async => Meta.fromJson(await _send('GET', '/meta'));
+  /// Set from /meta: the server offers Whisper + Kokoro speech.
+  bool serverSpeech = false;
+
+  Future<Meta> meta() async {
+    final m = Meta.fromJson(await _send('GET', '/meta'));
+    serverSpeech = m.speech;
+    return m;
+  }
 
   Future<List<Profile>> profiles() async {
     final j = await _send('GET', '/profiles');
@@ -143,4 +152,56 @@ class Api {
 
   Future<SessionSummary> endSession(int sessionId) async =>
       SessionSummary.fromJson(await _send('POST', '/sessions/$sessionId/end'));
+
+  // ---- settings ----
+
+  /// Adults may set their own; a kid's reminders need [parentPin].
+  Future<ReminderSettings> setReminders(int profileId, ReminderSettings settings) async {
+    final j = await _send('PUT', '/profiles/$profileId/reminders', body: settings.toJson(), pin: parentPin);
+    return ReminderSettings.fromJson(j['reminders'] as Map<String, dynamic>);
+  }
+
+  Future<ParentSettings> parentSettings() async =>
+      ParentSettings.fromJson(await _send('GET', '/parent/settings', pin: parentPin));
+
+  Future<ParentSettings> setLlmProvider(String provider) async =>
+      ParentSettings.fromJson(await _send('PUT', '/parent/settings', body: {'llmProvider': provider}, pin: parentPin));
+
+  /// Push-notification token of this phone. [profileId] = the adult using it; null for a parent's phone.
+  Future<void> registerDevice(String token, String platform, {int? profileId}) async {
+    await _send('POST', '/devices', body: {'token': token, 'platform': platform, 'profileId': profileId});
+  }
+
+  // ---- server speech ----
+
+  Future<String> transcribe(List<int> audio, String mimeType, {bool arabic = false}) async {
+    final req = http.Request('POST', Uri.parse('$_base/speech/transcribe?lang=${arabic ? 'ar' : 'en'}'))
+      ..headers['authorization'] = 'Bearer $_token'
+      ..headers['content-type'] = mimeType
+      ..bodyBytes = audio;
+    final res = await _raw(req);
+    final j = jsonDecode(utf8.decode(res.bodyBytes));
+    return j is Map<String, dynamic> && j['text'] is String ? j['text'] as String : '';
+  }
+
+  Future<Uint8List> speak(String text) async {
+    final req = http.Request('POST', Uri.parse('$_base/speech/speak'))
+      ..headers['authorization'] = 'Bearer $_token'
+      ..headers['content-type'] = 'application/json'
+      ..body = jsonEncode({'text': text});
+    return (await _raw(req)).bodyBytes;
+  }
+
+  Future<http.Response> _raw(http.Request req) async {
+    final http.Response res;
+    try {
+      res = await http.Response.fromStream(await _client.send(req)).timeout(const Duration(seconds: 60));
+    } on TimeoutException catch (e) {
+      throw ApiException(0, 'network', e.toString());
+    } on http.ClientException catch (e) {
+      throw ApiException(0, 'network', e.message);
+    }
+    if (res.statusCode >= 400) throw ApiException(res.statusCode, 'speech_unavailable', res.body);
+    return res;
+  }
 }

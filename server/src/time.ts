@@ -19,6 +19,27 @@ export function localParts(at: Date, timeZone: string): LocalParts {
   return { date: `${get('year')}-${get('month')}-${get('day')}`, hour: Number(get('hour')) };
 }
 
+export interface LocalClock extends LocalParts {
+  /** Minutes since local midnight. */
+  minuteOfDay: number;
+  /** 0 = Sunday ... 6 = Saturday. */
+  weekday: number;
+}
+
+export function localClock(at: Date, timeZone: string): LocalClock {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(at);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  const { date, hour } = localParts(at, timeZone);
+  const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(get('weekday'));
+  return { date, hour, minuteOfDay: hour * 60 + Number(get('minute')), weekday };
+}
+
 /** The local dates of the last `days` days, oldest first, ending today. */
 export function lastLocalDates(now: Date, timeZone: string, days: number): string[] {
   const out: string[] = [];

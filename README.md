@@ -13,8 +13,17 @@ Three tracks:
 ```
 app/      Flutter app (iPhone + Android)
 server/   Node.js 24 + Fastify API, PostgreSQL, Ollama
-docker-compose.yml   PostgreSQL (+ Ollama with the "ai" profile)
+deploy/   VPS setup: PM2, Nginx, Let's Encrypt
+docker-compose.yml   PostgreSQL (+ Ollama and speech with the "ai" profile)
 ```
+
+Optional parts, each off until configured in `server/.env`:
+
+| Part | Setting | Without it |
+|---|---|---|
+| Claude Haiku as backup teacher | `ANTHROPIC_API_KEY` | Only the local model |
+| Server speech (faster-whisper + Kokoro) | `SPEECH_URL` | The phone's own speech recognition and voice |
+| Reminders (Firebase Cloud Messaging) | `FIREBASE_SERVICE_ACCOUNT` + the app's Firebase values | No reminders |
 
 > **This repository is public.** Never commit secrets: `.env`, tokens, passwords, Apple/Firebase files, keystores. They are already in `.gitignore`; only `server/.env.example` is committed.
 
@@ -102,6 +111,23 @@ flutter analyze && flutter test
 
 On first launch the app asks the parent to choose a 4-digit PIN and add the first learner.
 
+### 5. Optional: Claude, server speech, reminders
+
+- **Claude Haiku:** to get a key, sign in at the Claude Console (`ant auth login`) or create an API key there, then put it in `ANTHROPIC_API_KEY` in `server/.env`. With a key, Claude answers when Ollama is down, and the parent can choose it as the teacher in the parent area. It is paid per use. The key stays on the server.
+- **Server speech:** `docker compose --profile ai up -d speaches`, download the models once:
+
+  ```bash
+  curl -X POST http://127.0.0.1:8000/v1/models/Systran/faster-whisper-small
+  curl -X POST http://127.0.0.1:8000/v1/models/speaches-ai/Kokoro-82M-v1.0-ONNX
+  ```
+
+  then set `SPEECH_URL=http://127.0.0.1:8000`. The app records, the server transcribes, and the recording is deleted right away; nothing is stored.
+- **Reminders:** create a Firebase project, add an iOS app (bundle id `com.elitetech.elearningApp`) and an Android app, and upload your APNs key (`.p8`) under *Cloud Messaging*.
+  - Server: *Project settings → Service accounts → Generate new private key*. Keep the file outside the repository (or name it `service-account.json`, which git ignores) and set `FIREBASE_SERVICE_ACCOUNT` to its path.
+  - App: add to `app/env.json`: `FIREBASE_PROJECT_ID`, `FIREBASE_SENDER_ID`, `FIREBASE_IOS_API_KEY`, `FIREBASE_IOS_APP_ID`, `FIREBASE_ANDROID_API_KEY`, `FIREBASE_ANDROID_APP_ID` (from the Firebase console's app settings).
+  - Xcode: under *Signing & Capabilities* add **Push Notifications** (background mode *Remote notifications* is already declared).
+  - Kids' reminders and the weekly report go to the parent's phone, which is registered when the parent area is opened. Adults set their own reminders with a long press on their card.
+
 #### Windows note: "dubious ownership" from Flutter
 
 If `flutter` fails with *detected dubious ownership in repository at 'C:/src/flutter'*, allow it for the current PowerShell window only (no global git change):
@@ -112,12 +138,34 @@ $env:GIT_CONFIG_COUNT='1'; $env:GIT_CONFIG_KEY_0='safe.directory'; $env:GIT_CONF
 
 ---
 
+## Deploy to a VPS
+
+Ubuntu 24.04 with 16 GB RAM for `qwen2.5:7b` (8 GB is enough for `qwen2.5:3b`; set `OLLAMA_MODEL`). Point a domain at the VPS, then on the VPS:
+
+```bash
+git clone https://github.com/saad20115/elearning.git && cd elearning
+bash deploy/setup-vps.sh api.example.com you@example.com
+```
+
+The script installs Node 24, Docker, Nginx, Certbot and PM2, and opens only SSH and HTTP(S) in the firewall. It also:
+
+- creates `server/.env` with a random `FAMILY_TOKEN` and database password;
+- starts PostgreSQL, Ollama and speech in Docker on `127.0.0.1`, and downloads the models;
+- runs the API under PM2 behind Nginx with a Let's Encrypt certificate.
+
+Put the same `FAMILY_TOKEN` and `"SERVER_URL": "https://api.example.com"` in the app's `env.json`. Add the optional keys to `server/.env`, then `pm2 reload elearning`. To update later: `bash deploy/update.sh`.
+
+---
+
 ## How it works
 
 - **Conversation:** each learner message goes to the model with a track-specific system prompt and a JSON schema (`server/src/prompt.ts`). The reply is validated (`server/src/turn.ts`): kid replies with links are rejected, and picture games may only use pictures the app has.
 - **Arabic bridge:** the learner can answer in Arabic; the teacher gives the English and asks them to say it.
 - **Memory:** corrected sentences are saved and reviewed with Leitner boxes (1, 3, 7, 14, 30 days, `server/src/srs.ts`). Due sentences are woven into the next conversations, and there is a quick listen-and-repeat round at the end. New sentences pause when more than 40 are due.
 - **Pronunciation:** speech is recognised on the phone; the server compares it word by word (`server/src/pronunciation.ts`) and shows which words were missed.
+- **Kid games inside the talk:** pick the picture, repeat after me, say what you see, talk with a friend. The parent switches each one on or off. There is no losing: after a second miss Polly gives the answer and the talk goes on.
+- **Beginner → free talk:** after 100 saved sentences and 5 right answers in a row without help, the beginner moves up to free talk (level A2). Beginners see the Arabic translation under every reply and get the first hint by themselves after 8 seconds of silence.
+- **Reminders** (`server/src/reminders.ts`): daily at the chosen time, streak protection at 10:30 pm, "we miss you" after 2 days away, weekly report on Friday morning. Each is sent at most once, never in quiet hours (default 23:00–07:00).
 - **Parental control:** the parent PIN is stored as an scrypt hash and locks for 5 minutes after 5 wrong tries. Kids' daily minutes and allowed hours use the family time zone (`TIMEZONE`, default `Asia/Riyadh`).
 
 ## API (all routes need `Authorization: Bearer <FAMILY_TOKEN>`; parent routes also need `x-parent-pin`)
@@ -135,7 +183,11 @@ $env:GIT_CONFIG_COUNT='1'; $env:GIT_CONFIG_KEY_0='safe.directory'; $env:GIT_CONF
 | `POST /sessions/:id/turns` | `{text, lang: "en"\|"ar", hintLevel}` |
 | `POST /sessions/:id/attempts` | `{expected, spoken, sentenceId?}`: pronunciation check |
 | `GET /sessions/:id/review-round` · `POST /sessions/:id/end` | End-of-session review and summary |
-| `POST /devices` | Push-notification token |
+| `POST /devices` | Push-notification token (`profileId` null = a parent's phone) |
+| `PUT /profiles/:id/reminders` | Reminder settings (a kid's need the PIN) |
+| `GET /parent/settings` · `PUT /parent/settings` | Parent: teacher model `local` / `claude` |
+| `POST /speech/transcribe?lang=en\|ar` | Body: the recording (`audio/*`) → `{text}` |
+| `POST /speech/speak` | `{text}` → MP3 |
 
 ## Design
 

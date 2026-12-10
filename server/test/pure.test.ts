@@ -105,6 +105,20 @@ describe('turn parsing', () => {
     assert.equal(t.activity.type, 'none');
   });
 
+  it('keeps repeat-after-me sentences short and talk-with-friend pictures known', () => {
+    const repeat = parseTurn({ ...valid, activity: { type: 'repeat_after_me', target: 'I like red apples.', options: ['x'] } }, 'kid');
+    assert.deepEqual(repeat.activity, { type: 'repeat_after_me', target: 'I like red apples.', options: [] });
+    const long = parseTurn({ ...valid, activity: { type: 'repeat_after_me', target: 'one two three four five six seven eight nine', options: [] } }, 'kid');
+    assert.equal(long.activity.type, 'none');
+    const friend = parseTurn({ ...valid, activity: { type: 'talk_friend', target: 'x', options: ['cat', 'dragon', 'cat', 'car'] } }, 'kid');
+    assert.deepEqual(friend.activity, { type: 'talk_friend', target: '', options: ['cat', 'car'] });
+  });
+
+  it('drops games the parent switched off', () => {
+    const t = parseTurn(valid, 'kid', Math.random, ['say_picture']);
+    assert.equal(t.activity.type, 'none');
+  });
+
   it('rejects non-JSON, empty replies, and links on the kid track', () => {
     assert.throws(() => parseTurn('hello', 'free'), InvalidTurnError);
     assert.throws(() => parseTurn({ ...valid, reply: '' }, 'free'), InvalidTurnError);
@@ -116,7 +130,16 @@ describe('prompts', () => {
   const kid: Profile = {
     id: 1, name: 'Sara', track: 'kid', avatar: 'girl', level: 'A1', age: 7,
     dailyMinutes: 10, allowedFrom: 16, allowedTo: 20, topics: ['animals', 'food'],
+    games: ['choose_picture', 'repeat_after_me'], noHintStreak: 0, reminders: null,
   };
+
+  it('lists only the games the parent allows', () => {
+    const p = buildSystemPrompt({ profile: kid, dueSentences: [], recentMistakes: [] });
+    assert.match(p, /"repeat_after_me"/);
+    assert.doesNotMatch(p, /"talk_friend"/);
+    const none = buildSystemPrompt({ profile: { ...kid, games: [] }, dueSentences: [], recentMistakes: [] });
+    assert.match(none, /keep activity type "none"/);
+  });
 
   it('keeps the kid conversation to the chosen topics and the known pictures', () => {
     const p = buildSystemPrompt({ profile: kid, dueSentences: ['It is a cat.'], recentMistakes: [] });

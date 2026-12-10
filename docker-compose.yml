@@ -1,6 +1,6 @@
 # Local development services. Production runs the same images on the VPS.
 # Usage: docker compose up -d db            (database only)
-#        docker compose --profile ai up -d  (database + Ollama)
+#        docker compose --profile ai up -d  (database + Ollama + speech)
 services:
   db:
     image: postgres:17-alpine
@@ -21,3 +21,13 @@ services:
       - "127.0.0.1:11434:11434"
     volumes:
       - ./data/ollama:/root/.ollama
+
+  # Speech: faster-whisper (speech to text) + Kokoro (voice), OpenAI-compatible API.
+  # Set SPEECH_URL=http://127.0.0.1:8000 in server/.env to use it.
+  speaches:
+    image: ghcr.io/speaches-ai/speaches:latest-cpu
+    profiles: ["ai"]
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./data/speaches:/home/ubuntu/.cache/huggingface/hub

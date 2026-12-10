@@ -4,8 +4,10 @@ import '../api.dart';
 import '../models.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import '../notifications.dart';
 import 'add_profile_screen.dart';
 import 'pin_screen.dart';
+import 'reminders_screen.dart';
 
 /// Parent dashboard: weekly progress per learner, and limits for kids.
 class ParentScreen extends StatefulWidget {
@@ -21,12 +23,29 @@ class _ParentScreenState extends State<ParentScreen> {
   List<Topic> _topics = [];
   int? _selectedId;
   Dashboard? _dash;
+  ParentSettings? _settings;
   String? _error;
 
   @override
   void initState() {
     super.initState();
     _load();
+    // This is a parent's phone: kids' reminders and reports arrive here.
+    Notifications.register(widget.api);
+  }
+
+  Future<void> _openReminders(Profile p) async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => RemindersScreen(api: widget.api, profile: p)));
+    await _load();
+  }
+
+  Future<void> _setProvider(String provider) async {
+    try {
+      final s = await widget.api.setLlmProvider(provider);
+      if (mounted) setState(() => _settings = s);
+    } on ApiException catch (e) {
+      if (mounted) showMessage(context, e.arabic);
+    }
   }
 
   Future<void> _load() async {
@@ -35,8 +54,10 @@ class _ParentScreenState extends State<ParentScreen> {
       final profiles = await widget.api.profiles();
       final id = profiles.any((p) => p.id == _selectedId) ? _selectedId : profiles.firstOrNull?.id;
       final dash = id == null ? null : await widget.api.dashboard(id);
+      final settings = await widget.api.parentSettings();
       if (!mounted) return;
       setState(() {
+        _settings = settings;
         _topics = meta.topics;
         _profiles = profiles;
         _selectedId = id;
@@ -122,6 +143,16 @@ class _ParentScreenState extends State<ParentScreen> {
                     const SizedBox(height: 16),
                     if (dash.profile.isKid)
                       _KidLimits(key: ValueKey(dash.profile.id), profile: dash.profile, topics: _topics, onSave: _save),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: () => _openReminders(dash.profile),
+                      icon: const Icon(Icons.notifications_active_outlined),
+                      label: Text('تذكيرات ${dash.profile.name}'),
+                    ),
+                  ],
+                  if (_settings != null) ...[
+                    const SizedBox(height: 16),
+                    _TeacherModelCard(settings: _settings!, onChange: _setProvider),
                   ],
                 ],
               ),
@@ -200,6 +231,42 @@ class _WeekCard extends StatelessWidget {
   }
 }
 
+/// Which model plays the teacher: the free local one, or Claude Haiku (paid, needs a server key).
+class _TeacherModelCard extends StatelessWidget {
+  const _TeacherModelCard({required this.settings, required this.onChange});
+  final ParentSettings settings;
+  final ValueChanged<String> onChange;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return SoftCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('نموذج المعلم', style: t.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 8),
+          SegmentedButton<String>(
+            segments: [
+              const ButtonSegment(value: 'local', label: Text('المحلي (مجاني)')),
+              ButtonSegment(value: 'claude', label: const Text('Claude Haiku'), enabled: settings.claudeAvailable),
+            ],
+            selected: {settings.llmProvider},
+            onSelectionChanged: (v) => onChange(v.first),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            settings.claudeAvailable
+                ? 'إذا توقف النموذج المحلي يرد Claude تلقائيًا.'
+                : 'لتفعيل Claude أضف ANTHROPIC_API_KEY في إعدادات الخادم.',
+            style: t.bodySmall,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _KidLimits extends StatefulWidget {
   const _KidLimits({super.key, required this.profile, required this.topics, required this.onSave});
   final Profile profile;
@@ -214,6 +281,7 @@ class _KidLimitsState extends State<_KidLimits> {
   late int _minutes = widget.profile.dailyMinutes;
   late RangeValues _hours = RangeValues(widget.profile.allowedFrom.toDouble(), widget.profile.allowedTo.toDouble());
   late final Set<String> _topics = {...widget.profile.topics};
+  late final Set<String> _games = {...widget.profile.games};
 
   String _hour(double h) => '${h.round()}:00';
 
@@ -260,6 +328,15 @@ class _KidLimitsState extends State<_KidLimits> {
             ],
           ),
           const SizedBox(height: 16),
+          const Text('ألعاب داخل المحادثة'),
+          for (final game in KidGame.values)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(game.labelAr),
+              value: _games.contains(game.key),
+              onChanged: (on) => setState(() => on ? _games.add(game.key) : _games.remove(game.key)),
+            ),
+          const SizedBox(height: 16),
           FilledButton(
             onPressed: _topics.isEmpty
                 ? null
@@ -268,6 +345,7 @@ class _KidLimitsState extends State<_KidLimits> {
                       'allowedFrom': _hours.start.round(),
                       'allowedTo': _hours.end.round(),
                       'topics': _topics.toList(),
+                      'games': _games.toList(),
                     }),
             child: const Text('حفظ الحدود'),
           ),

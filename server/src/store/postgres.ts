@@ -1,6 +1,9 @@
 import pg from 'pg';
-import type { Attempt, Avatar, DueItem, Message, NewProfile, Profile, Review, Role, Sentence, SentenceSource, Session, Track } from '../types.ts';
-import type { NewSentence, ProfilePatch, SessionPatch, Store } from './store.ts';
+import type {
+  Attempt, Avatar, DueItem, KidGame, LlmProvider, Message, NewProfile, Profile, ReminderSettings, Review, Role,
+  Sentence, SentenceSource, Session, Track,
+} from '../types.ts';
+import type { Device, NewSentence, ProfilePatch, SessionPatch, Store } from './store.ts';
 
 type Row = Record<string, unknown>;
 
@@ -16,6 +19,9 @@ function toProfile(r: Row): Profile {
     allowedFrom: r.allowed_from as number,
     allowedTo: r.allowed_to as number,
     topics: (r.topics as string[]) ?? [],
+    games: (r.games as KidGame[]) ?? [],
+    noHintStreak: (r.no_hint_streak as number) ?? 0,
+    reminders: (r.reminders as ReminderSettings | null) ?? null,
   };
 }
 
@@ -68,7 +74,15 @@ const PROFILE_COLUMNS: Record<keyof Omit<Profile, 'id'>, string> = {
   allowedFrom: 'allowed_from',
   allowedTo: 'allowed_to',
   topics: 'topics',
+  games: 'games',
+  noHintStreak: 'no_hint_streak',
+  reminders: 'reminders',
 };
+
+/** jsonb parameters must be sent as JSON text (pg would turn a JS array into a Postgres array). */
+function columnValue(key: string, value: unknown): unknown {
+  return key === 'reminders' && value !== null ? JSON.stringify(value) : value;
+}
 
 const SESSION_COLUMNS: Record<keyof SessionPatch, string> = {
   lastActivityAt: 'last_activity_at',
@@ -86,7 +100,7 @@ function setClause(patch: object, columns: Record<string, string>, start = 1): {
   for (const [key, value] of Object.entries(patch)) {
     const col = columns[key];
     if (!col || value === undefined) continue;
-    values.push(value);
+    values.push(columnValue(key, value));
     parts.push(`${col} = $${start + values.length - 1}`);
   }
   return { sql: parts.join(', '), values };
@@ -114,9 +128,12 @@ export class PostgresStore implements Store {
 
   async createProfile(p: NewProfile): Promise<Profile> {
     const [r] = await this.rows(
-      `INSERT INTO profiles (name, track, avatar, level, age, daily_minutes, allowed_from, allowed_to, topics)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
-      [p.name, p.track, p.avatar, p.level, p.age, p.dailyMinutes, p.allowedFrom, p.allowedTo, p.topics],
+      `INSERT INTO profiles (name, track, avatar, level, age, daily_minutes, allowed_from, allowed_to, topics, games, no_hint_streak, reminders)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *`,
+      [
+        p.name, p.track, p.avatar, p.level, p.age, p.dailyMinutes, p.allowedFrom, p.allowedTo, p.topics,
+        p.games, p.noHintStreak ?? 0, columnValue('reminders', p.reminders),
+      ],
     );
     return toProfile(r!);
   }
@@ -289,6 +306,35 @@ export class PostgresStore implements Store {
        ON CONFLICT (token) DO UPDATE SET platform = EXCLUDED.platform, profile_id = EXCLUDED.profile_id`,
       [token, platform, profileId],
     );
+  }
+
+  async listDevices(): Promise<Device[]> {
+    return (await this.rows('SELECT token, platform, profile_id FROM devices ORDER BY created_at')).map((r) => ({
+      token: r.token as string,
+      platform: r.platform as string,
+      profileId: (r.profile_id as number | null) ?? null,
+    }));
+  }
+
+  async removeDevice(token: string): Promise<void> {
+    await this.pool.query('DELETE FROM devices WHERE token = $1', [token]);
+  }
+
+  async markReminderSent(profileId: number, kind: string, key: string): Promise<boolean> {
+    const res = await this.pool.query(
+      'INSERT INTO sent_reminders (profile_id, kind, key) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+      [profileId, kind, key],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async getLlmProvider(): Promise<LlmProvider> {
+    const [r] = await this.rows('SELECT llm_provider FROM family_settings WHERE id = 1');
+    return (r?.llm_provider as LlmProvider) ?? 'local';
+  }
+
+  async setLlmProvider(provider: LlmProvider): Promise<void> {
+    await this.pool.query('UPDATE family_settings SET llm_provider = $1 WHERE id = 1', [provider]);
   }
 
   async close(): Promise<void> {

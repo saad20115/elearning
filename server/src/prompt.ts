@@ -1,12 +1,20 @@
 // Teacher instructions sent to the model (section 5 of the plan), one variant per track.
 import { KID_TOPICS, DEFAULT_KID_TOPICS, PICTURE_WORDS } from './kidVocab.ts';
-import type { Profile } from './types.ts';
+import { KID_GAMES, type KidGame, type Profile } from './types.ts';
 
 export interface PromptContext {
   profile: Profile;
   dueSentences: string[];
   recentMistakes: string[];
 }
+
+/** The four kid games of section 15; each is a turn inside the conversation. */
+const GAME_RULES: Record<KidGame, string> = {
+  choose_picture: '"choose_picture" (listen and choose): ask "Where is the <word>?"; target = the word, options = 4 picture keys including the target.',
+  repeat_after_me: '"repeat_after_me" (say it like me): say one short sentence (at most 5 words) and ask the child to repeat it; target = that sentence, options = [].',
+  say_picture: '"say_picture" (say what you see): show one picture and ask "What is this?"; target = the picture key.',
+  talk_friend: '"talk_friend" (talk with your friend): a little chat of 3 easy questions about the child, one question per turn; target = "", options = 1 to 3 picture keys that help the child answer.',
+};
 
 const COMMON_RULES = `
 - You are a friendly English conversation partner. The conversation is free: follow what the learner wants to talk about.
@@ -20,6 +28,7 @@ const COMMON_RULES = `
 - Fill "hint" for the question you just asked: "starter" = the first 2 words of a good answer, "keywords" = 2-3 English keywords, "model_sentence" = one full model answer, "model_sentence_ar" = its Arabic translation.
 - "new_sentence": the corrected sentence or the English you gave for Arabic, with its Arabic translation; empty strings if nothing new was learned.
 - Keep "reply" short (at most 2 sentences) because it is spoken aloud.
+- "reply_ar": a natural Arabic translation of "reply".
 - Answer with JSON only.`;
 
 function trackRules(profile: Profile): string {
@@ -29,15 +38,18 @@ function trackRules(profile: Profile): string {
         .map((t) => KID_TOPICS.find((k) => k.key === t)?.key ?? t)
         .join(', ');
       const pictures = PICTURE_WORDS.map((w) => w.key).join(', ');
+      const games = KID_GAMES.filter((g) => profile.games.includes(g))
+        .map((g) => `  - ${GAME_RULES[g]}`)
+        .join('\n') || '  - (none: keep activity type "none")';
       return `
 - The learner is a child${profile.age ? ` aged ${profile.age}` : ''} named ${profile.name}. You are Polly, a cheerful parrot.
 - Use very short, simple sentences (at most 6 words). Be playful and warm.
 - Only talk about these topics: ${topics}. If the child goes elsewhere, gently bring the talk back to them.
 - Never ask for or repeat personal details (address, phone, school name, passwords), never mention websites, apps, or meeting anyone.
-- Every 2 or 3 turns, start a small game inside the conversation by setting "activity":
-  - "choose_picture": ask "Where is the <word>?" and list 4 picture options, one of them the target.
-  - "say_picture": show one picture and ask "What is this?"; the target is the word.
-  Picture words you may use (exactly these keys): ${pictures}. Otherwise set activity type to "none".`;
+- Every 2 or 3 turns, start a small game inside the conversation by setting "activity". Allowed games:
+${games}
+  Picture words you may use (exactly these keys): ${pictures}. Otherwise set activity type to "none".
+- There is no losing: if the child answers wrong, say the right answer happily and let them try again.`;
     }
     case 'beginner':
       return `
@@ -73,6 +85,7 @@ export const TURN_SCHEMA = {
     is_correct: { type: 'boolean' },
     corrected: { type: 'string' },
     reply: { type: 'string' },
+    reply_ar: { type: 'string' },
     explanation_ar: { type: 'string' },
     new_sentence: {
       type: 'object',
@@ -82,7 +95,7 @@ export const TURN_SCHEMA = {
     activity: {
       type: 'object',
       properties: {
-        type: { type: 'string', enum: ['none', 'choose_picture', 'say_picture'] },
+        type: { type: 'string', enum: ['none', ...KID_GAMES] },
         target: { type: 'string' },
         options: { type: 'array', items: { type: 'string' } },
       },
@@ -99,5 +112,5 @@ export const TURN_SCHEMA = {
       required: ['starter', 'keywords', 'model_sentence', 'model_sentence_ar'],
     },
   },
-  required: ['is_correct', 'corrected', 'reply', 'explanation_ar', 'new_sentence', 'activity', 'hint'],
+  required: ['is_correct', 'corrected', 'reply', 'reply_ar', 'explanation_ar', 'new_sentence', 'activity', 'hint'],
 } as const;

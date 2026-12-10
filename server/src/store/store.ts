@@ -1,6 +1,13 @@
-import type { Attempt, DueItem, Message, NewProfile, Profile, Review, Role, Sentence, SentenceSource, Session } from '../types.ts';
+import type { Attempt, DueItem, LlmProvider, Message, NewProfile, Profile, Review, Role, Sentence, SentenceSource, Session } from '../types.ts';
 
 export type ProfilePatch = Partial<Omit<Profile, 'id'>>;
+
+export interface Device {
+  token: string;
+  platform: string;
+  /** The adult profile using this phone; null = a parent's / family phone. */
+  profileId: number | null;
+}
 export type SessionPatch = Partial<Pick<Session, 'lastActivityAt' | 'endedAt' | 'turns' | 'correctTurns' | 'newSentences' | 'arabicBridgeCount'>>;
 
 export interface NewSentence {
@@ -48,6 +55,13 @@ export interface Store {
   addAttempt(attempt: Attempt): Promise<void>;
 
   saveDeviceToken(token: string, platform: string, profileId: number | null): Promise<void>;
+  listDevices(): Promise<Device[]>;
+  removeDevice(token: string): Promise<void>;
+  /** Records a reminder; false if this (profile, kind, key) was already sent. */
+  markReminderSent(profileId: number, kind: string, key: string): Promise<boolean>;
+
+  getLlmProvider(): Promise<LlmProvider>;
+  setLlmProvider(provider: LlmProvider): Promise<void>;
 
   close(): Promise<void>;
 }

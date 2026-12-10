@@ -12,6 +12,7 @@ key.properties
 GoogleService-Info.plist
 google-services.json
 service-account*.json
+*firebase-adminsdk*.json
 
 # Node
 node_modules/
